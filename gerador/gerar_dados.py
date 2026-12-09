@@ -31,13 +31,13 @@ Uso:
 from __future__ import annotations
 
 import argparse
-import csv
 import math
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 # ---------------------------------------------------------------------------
 # Parâmetros gerais
@@ -380,34 +380,58 @@ def gerar(saida: Path, seed: int = 42) -> None:
                         q = max(emb, math.ceil((alvo - fisico - pendente) / emb) * emb)
                         pedidos.append((d + timedelta(lead), int(q)))
 
-    # --- Gravação ------------------------------------------------------------
-    def escrever(nome, cab, linhas):
-        with open(saida / nome, "w", newline="", encoding="utf-8") as f:
-            w = csv.writer(f)
-            w.writerow(cab)
-            w.writerows(linhas)
+    # --- Montagem dos DataFrames e gravação ----------------------------------
+    df_lojas = pd.DataFrame(LOJAS, columns=["loja_id", "nome", "bairro", "porte"])
 
-    escrever("lojas.csv", ["loja_id", "nome", "bairro", "porte"],
-             [(l[0], l[1], l[2], l[3]) for l in LOJAS])
-    escrever("categorias.csv", ["categoria_id", "nome", "perecivel", "vida_util_dias"],
-             [(c.id, c.nome, "S" if c.pereciveis else "N", c.vida_util_dias) for c in CATEGORIAS])
-    escrever("fornecedores.csv", ["fornecedor_id", "nome"],
-             [(f["fornecedor_id"], f["nome"]) for f in fornecedores])
-    cab_prod = ["produto_id", "descricao", "categoria_id", "fornecedor_id",
-                "custo_base", "preco_base", "vida_util_dias", "ativo"]
-    escrever("produtos.csv", cab_prod, [[p[c] for c in cab_prod] for p in produtos])
-    escrever("operacoes.csv", ["operacao_id", "codigo", "descricao", "tipo", "grupo"], OPERACOES)
-    escrever("saldo_inicial.csv", ["loja_id", "produto_id", "quantidade"], saldos_iniciais)
-    escrever("movimentos_estoque.csv",
-             ["movimento_id", "data", "loja_id", "produto_id", "operacao_id", "quantidade",
-              "custo_unitario", "valor_custo", "valor_venda", "fornecedor_id"], movimentos)
-    cab_gab = ["tipo", "loja_id", "produto_id", "produto_relacionado_id",
-               "categoria_id", "fornecedor_id", "detalhe"]
-    escrever("gabarito_anomalias.csv", cab_gab, [[g[c] for c in cab_gab] for g in gabarito])
+    df_categorias = pd.DataFrame(
+        [(c.id, c.nome, "S" if c.pereciveis else "N", c.vida_util_dias) for c in CATEGORIAS],
+        columns=["categoria_id", "nome", "perecivel", "vida_util_dias"])
 
+    df_fornecedores = pd.DataFrame(fornecedores)[["fornecedor_id", "nome"]]
+
+    df_produtos = pd.DataFrame(produtos)[[
+        "produto_id", "descricao", "categoria_id", "fornecedor_id",
+        "custo_base", "preco_base", "vida_util_dias", "ativo"]]
+
+    df_operacoes = pd.DataFrame(OPERACOES, columns=["operacao_id", "codigo", "descricao", "tipo", "grupo"])
+
+    df_saldo = pd.DataFrame(saldos_iniciais, columns=["loja_id", "produto_id", "quantidade"])
+
+    df_mov = pd.DataFrame(movimentos, columns=[
+        "movimento_id", "data", "loja_id", "produto_id", "operacao_id", "quantidade",
+        "custo_unitario", "valor_custo", "valor_venda", "fornecedor_id"])
+    # campos vazios ("") viram nulos; fornecedor fica inteiro mesmo com nulos
+    df_mov["valor_venda"] = pd.to_numeric(df_mov["valor_venda"].replace("", pd.NA))
+    df_mov["fornecedor_id"] = pd.to_numeric(df_mov["fornecedor_id"].replace("", pd.NA)).astype("Int64")
+
+    df_gabarito = pd.DataFrame(gabarito)[[
+        "tipo", "loja_id", "produto_id", "produto_relacionado_id",
+        "categoria_id", "fornecedor_id", "detalhe"]]
+    for col in ["loja_id", "produto_id", "produto_relacionado_id", "categoria_id", "fornecedor_id"]:
+        df_gabarito[col] = pd.to_numeric(df_gabarito[col].replace("", pd.NA)).astype("Int64")
+
+    arquivos = {
+        "lojas.csv": df_lojas,
+        "categorias.csv": df_categorias,
+        "fornecedores.csv": df_fornecedores,
+        "produtos.csv": df_produtos,
+        "operacoes.csv": df_operacoes,
+        "saldo_inicial.csv": df_saldo,
+        "movimentos_estoque.csv": df_mov,
+        "gabarito_anomalias.csv": df_gabarito,
+    }
+    for nome, df in arquivos.items():
+        df.to_csv(saida / nome, index=False, encoding="utf-8", na_rep="", lineterminator="\r\n")
+
+    # --- Resumo ------------------------------------------------------------
+    resumo = (df_mov.merge(df_operacoes[["operacao_id", "grupo"]], on="operacao_id")
+                    .groupby("grupo")
+                    .agg(movimentos=("movimento_id", "count"), valor_custo=("valor_custo", "sum")))
     print(f"Dados gerados em {saida.resolve()}")
-    print(f"  lojas: {len(LOJAS)} | produtos: {len(produtos)} | fornecedores: {len(fornecedores)}")
-    print(f"  movimentos: {len(movimentos):,} | anomalias plantadas: {len(gabarito)}".replace(",", "."))
+    print(f"  lojas: {len(df_lojas)} | produtos: {len(df_produtos)} | fornecedores: {len(df_fornecedores)}")
+    print(f"  movimentos: {len(df_mov):,} | anomalias plantadas: {len(df_gabarito)}".replace(",", "."))
+    print(f"  venda total: R$ {df_mov['valor_venda'].sum():,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+    print(resumo.round(2).to_string())
 
 
 if __name__ == "__main__":

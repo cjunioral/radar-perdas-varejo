@@ -38,6 +38,7 @@ Testado com outras sementes aleatórias (7, 123, 2026): precisão de 100% em tod
 ```
 gerador/gerar_dados.py      Python + NumPy: simula a rede dia a dia
         │                   (estoque do sistema x estoque físico)
+        │                   pandas: monta as tabelas e grava os CSVs
         ▼
 dados/*.csv                 cadastros, saldo inicial, movimentos, gabarito
         │  psql \copy
@@ -47,7 +48,7 @@ PostgreSQL
             dim_fornecedor, dim_operacao, dim_data, fato_movimento_estoque
   radar.*   uma view por regra + tabela radar.ocorrencias (histórico)
         │
-        ├─► validacao/validar_radar.py   compara com o gabarito
+        ├─► validacao/validar_radar.py   pandas: compara com o gabarito
         └─► Power BI (próxima etapa)
 ```
 
@@ -76,7 +77,7 @@ Todas as regras comparam cada caso com **os outros** (leave-one-out), para um ca
 
 ## Como rodar
 
-Requisitos: Python 3.10+, NumPy e PostgreSQL 14+ (com a extensão `pg_trgm`, que já vem no pacote *contrib*).
+Requisitos: Python 3.10+, NumPy, pandas e PostgreSQL 14+ (com a extensão `pg_trgm`, que já vem no pacote *contrib*).
 
 ```bash
 pip install -r requirements.txt
@@ -112,7 +113,7 @@ sql/01_schema.sql          modelo estrela (schemas dw e radar)
 sql/02_carga.sql           carga dos CSVs e calendário
 sql/03_views_base.sql      movimento com sinal, saldo atual, resumo 90 dias, custo atual
 sql/10_radar.sql           regras de detecção + função radar.atualizar()
-validacao/validar_radar.py precisão e cobertura contra o gabarito
+validacao/validar_radar.py precisão e cobertura contra o gabarito (pandas)
 executar.sh                roda tudo
 ```
 
@@ -125,4 +126,4 @@ executar.sh                roda tudo
 
 ## Tecnologias
 
-Python · NumPy · PostgreSQL · SQL (CTEs, window, `FILTER`, `pg_trgm`, PL/pgSQL) · modelagem dimensional · Git
+Python · pandas · NumPy · PostgreSQL · SQL (CTEs, window, `FILTER`, `pg_trgm`, PL/pgSQL) · modelagem dimensional · Git

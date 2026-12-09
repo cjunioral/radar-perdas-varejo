@@ -6,7 +6,7 @@ Mostra, por tipo de problema:
   * plantados  - quantos casos o gerador escondeu nos dados
   * achados    - quantos o radar apontou
   * acertos    - quantos achados batem com o gabarito
-  * precisão   - acertos / achados   (quanto do que o radar aponta é real)
+  * precisao   - acertos / achados   (quanto do que o radar aponta é real)
   * cobertura  - acertos / plantados (quanto do que existe o radar encontra)
 
 Uso (a partir da raiz do projeto):
@@ -15,30 +15,67 @@ Uso (a partir da raiz do projeto):
 """
 
 import argparse
-import csv
 import io
 import subprocess
 
-# chave que identifica um caso em cada tipo
+import pandas as pd
+
+# colunas que identificam um caso em cada tipo
 CHAVES = {
-    "codigo_duplicado":  ("loja_id", "produto_id", "produto_relacionado_id"),
-    "estoque_parado":    ("loja_id", "produto_id"),
-    "perda_oculta":      ("loja_id", "categoria_id"),
-    "fornecedor_avaria": ("fornecedor_id", "categoria_id"),
-    "loja_avaria":       ("loja_id", "categoria_id"),
+    "codigo_duplicado":  ["loja_id", "produto_id", "produto_relacionado_id"],
+    "estoque_parado":    ["loja_id", "produto_id"],
+    "perda_oculta":      ["loja_id", "categoria_id"],
+    "fornecedor_avaria": ["fornecedor_id", "categoria_id"],
+    "loja_avaria":       ["loja_id", "categoria_id"],
 }
+COLUNAS_ID = ["loja_id", "produto_id", "produto_relacionado_id", "categoria_id", "fornecedor_id"]
 
 
-def consultar(db: str, sql: str) -> list[dict]:
+def consultar(db: str, sql: str) -> pd.DataFrame:
+    """Roda a consulta no psql e devolve um DataFrame (ids como inteiro com nulo)."""
     saida = subprocess.run(
         ["psql", "-X", "-q", "-d", db, "--csv", "-c", sql],
         check=True, capture_output=True, text=True,
     ).stdout
-    return list(csv.DictReader(io.StringIO(saida)))
+    df = pd.read_csv(io.StringIO(saida))
+    for col in COLUNAS_ID:
+        if col in df.columns:
+            df[col] = df[col].astype("Int64")
+    return df
 
 
-def chave(linha: dict, tipo: str) -> tuple:
-    return tuple(linha[c] or "" for c in CHAVES[tipo])
+def comparar(gabarito: pd.DataFrame, achados: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Devolve o placar por tipo e a lista de divergências (falsos alarmes e não encontrados)."""
+    placar, divergencias = [], []
+    for tipo, chave in CHAVES.items():
+        g = gabarito.loc[gabarito["tipo"] == tipo, chave].drop_duplicates()
+        a = achados.loc[achados["tipo"] == tipo, chave].drop_duplicates()
+        cruz = g.merge(a, on=chave, how="outer", indicator=True)
+        acertos = int((cruz["_merge"] == "both").sum())
+        placar.append({
+            "tipo": tipo,
+            "plantados": len(g),
+            "achados": len(a),
+            "acertos": acertos,
+            "precisao": acertos / len(a) if len(a) else 0.0,
+            "cobertura": acertos / len(g) if len(g) else 0.0,
+        })
+        fora = cruz[cruz["_merge"] != "both"].copy()
+        if not fora.empty:
+            fora["situacao"] = fora["_merge"].map({"left_only": "não encontrado",
+                                                   "right_only": "falso alarme"})
+            fora.insert(0, "tipo", tipo)
+            divergencias.append(fora.drop(columns="_merge"))
+
+    placar = pd.DataFrame(placar)
+    total = placar[["plantados", "achados", "acertos"]].sum()
+    placar.loc[len(placar)] = {
+        "tipo": "TOTAL", **total.to_dict(),
+        "precisao": total["acertos"] / total["achados"] if total["achados"] else 0.0,
+        "cobertura": total["acertos"] / total["plantados"] if total["plantados"] else 0.0,
+    }
+    div = pd.concat(divergencias, ignore_index=True) if divergencias else pd.DataFrame()
+    return placar, div
 
 
 def main() -> None:
@@ -51,24 +88,19 @@ def main() -> None:
         SELECT * FROM radar.ocorrencias
         WHERE data_ref = (SELECT MAX(data_ref) FROM radar.ocorrencias)""")
 
-    print(f"{'tipo':<20}{'plantados':>10}{'achados':>9}{'acertos':>9}{'precisão':>10}{'cobertura':>11}")
-    tot_p = tot_a = tot_ok = 0
-    for tipo in CHAVES:
-        plantados = {chave(g, tipo) for g in gabarito if g["tipo"] == tipo}
-        encontrados = {chave(a, tipo) for a in achados if a["tipo"] == tipo}
-        ok = plantados & encontrados
-        prec = len(ok) / len(encontrados) if encontrados else 0
-        cob = len(ok) / len(plantados) if plantados else 0
-        print(f"{tipo:<20}{len(plantados):>10}{len(encontrados):>9}{len(ok):>9}{prec:>10.0%}{cob:>11.0%}")
-        for k in sorted(encontrados - plantados):
-            print(f"{'':<4}falso alarme: {dict(zip(CHAVES[tipo], k))}")
-        for k in sorted(plantados - encontrados):
-            print(f"{'':<4}não encontrado: {dict(zip(CHAVES[tipo], k))}")
-        tot_p += len(plantados); tot_a += len(encontrados); tot_ok += len(ok)
+    placar, div = comparar(gabarito, achados)
 
-    print("-" * 69)
-    print(f"{'TOTAL':<20}{tot_p:>10}{tot_a:>9}{tot_ok:>9}"
-          f"{(tot_ok / tot_a if tot_a else 0):>10.0%}{(tot_ok / tot_p if tot_p else 0):>11.0%}")
+    exibir = placar.copy()
+    exibir["precisao"] = exibir["precisao"].map("{:.0%}".format)
+    exibir["cobertura"] = exibir["cobertura"].map("{:.0%}".format)
+    print(exibir.to_string(index=False))
+
+    if not div.empty:
+        print("\nDivergências:")
+        print(div.to_string(index=False))
+
+    print(f"\nValor total apontado pelo radar: R$ {achados['valor'].sum():,.2f}"
+          .replace(",", "X").replace(".", ",").replace("X", "."))
 
 
 if __name__ == "__main__":
